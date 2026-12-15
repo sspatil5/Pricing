@@ -24,8 +24,10 @@ class BacktestResult:
 
 
 def _max_drawdown(equity: pd.Series) -> float:
-    running_max = equity.cummax()
-    drawdown = equity - running_max
+    # Include the initial flat equity so an opening loss counts as drawdown.
+    equity_from_start = pd.concat([pd.Series([0.0]), equity], ignore_index=True)
+    running_max = equity_from_start.cummax()
+    drawdown = equity_from_start - running_max
     return float(drawdown.min())
 
 
@@ -46,6 +48,9 @@ def backtest_straddle_rules(
     prices["premium_proxy"] = prices["iv_proxy"] * np.sqrt(holding_days / 252.0)
 
     trades = []
+    # Include inactive decision periods in the return series. Excluding them
+    # overstates Sharpe by pretending the strategy is invested continuously.
+    period_pnls = []
     for idx in range(21, len(prices) - holding_days, holding_days):
         row = prices.iloc[idx]
         if row.iv_rank >= high_threshold:
@@ -55,7 +60,9 @@ def backtest_straddle_rules(
             direction = "buy straddle"
             pnl = (row.realized_move - row.premium_proxy) * notional
         else:
+            period_pnls.append(0.0)
             continue
+        period_pnls.append(float(pnl))
         trades.append(
             {
                 "entry_date": row.date,
@@ -77,8 +84,9 @@ def backtest_straddle_rules(
 
     trades_df["equity"] = trades_df["pnl"].cumsum()
     equity_curve = trades_df.rename(columns={"exit_date": "date"})[["date", "equity"]]
-    pnl_std = trades_df["pnl"].std(ddof=1)
-    sharpe = 0.0 if pnl_std == 0 or np.isnan(pnl_std) else float(trades_df["pnl"].mean() / pnl_std * np.sqrt(252 / holding_days))
+    period_pnl = pd.Series(period_pnls, dtype=float)
+    pnl_std = period_pnl.std(ddof=1)
+    sharpe = 0.0 if pnl_std == 0 or np.isnan(pnl_std) else float(period_pnl.mean() / pnl_std * np.sqrt(252 / holding_days))
     metrics = BacktestMetrics(
         total_pnl=float(trades_df["pnl"].sum()),
         sharpe=sharpe,
